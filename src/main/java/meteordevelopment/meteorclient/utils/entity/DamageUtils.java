@@ -10,8 +10,10 @@ import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import meteordevelopment.meteorclient.utils.Utils;
 import meteordevelopment.meteorclient.utils.entity.fakeplayer.FakePlayerEntity;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
+import meteordevelopment.meteorclient.utils.world.ExplosionEntityRaycasts;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Holder;
+import net.minecraft.core.SectionPos;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.tags.DamageTypeTags;
@@ -34,17 +36,18 @@ import net.minecraft.world.item.MaceItem;
 import net.minecraft.world.item.component.ItemAttributeModifiers;
 import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.Enchantments;
-import net.minecraft.world.level.BlockGetter;
-import net.minecraft.world.level.ClipContext;
-import net.minecraft.world.level.Explosion;
-import net.minecraft.world.level.GameType;
+import net.minecraft.world.level.*;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.chunk.ChunkAccess;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import org.jetbrains.annotations.Nullable;
 
 import java.util.function.BiFunction;
 
@@ -56,29 +59,33 @@ public class DamageUtils {
 
     // Explosion damage
 
+    public static final float CRYSTAL_POWER = 12f;
+    public static final float BED_POWER = 10f;
+    public static final float ANCHOR_POWER = 10f;
+
     /**
-     * It is recommended to use this {@link RaycastFactory} unless you implement custom behaviour, as soon:tm: it will be the
-     * target of optimizations to make it more performant.
+     * It is recommended to use this {@link RaycastFactory} unless you implement custom behaviour.
      *
      * @see BlockGetter#clip(ClipContext)
      */
-    public static final RaycastFactory HIT_FACTORY = (context, blockPos) -> {
-        BlockState blockState = mc.level.getBlockState(blockPos);
-        if (blockState.getBlock().getExplosionResistance() < 600) return null;
-
-        return blockState.getCollisionShape(mc.level, blockPos).clip(context.start(), context.end(), blockPos);
-    };
+    public static final RaycastFactory HIT_FACTORY = ExplosionEntityRaycasts.createDefaultRaycastFactory();
 
     public static float crystalDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, RaycastFactory raycastFactory) {
-        return explosionDamage(target, targetPos, targetBox, explosionPos, 12f, raycastFactory);
+        return explosionDamage(target, targetPos, targetBox, explosionPos, CRYSTAL_POWER, raycastFactory);
     }
 
     public static float bedDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, RaycastFactory raycastFactory) {
-        return explosionDamage(target, targetPos, targetBox, explosionPos, 10f, raycastFactory);
+        return explosionDamage(target, targetPos, targetBox, explosionPos, BED_POWER, raycastFactory);
     }
 
     public static float anchorDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, RaycastFactory raycastFactory) {
-        return explosionDamage(target, targetPos, targetBox, explosionPos, 10f, raycastFactory);
+        return explosionDamage(target, targetPos, targetBox, explosionPos, ANCHOR_POWER, raycastFactory);
+    }
+
+    public static float explosionDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, float power, RaycastFactory raycastFactory) {
+        ExposureRaycastContext context = createContext(mc.level);
+        context.collisionContext = CollisionContext.of(target);
+        return explosionDamage(target, targetPos, targetBox, explosionPos, power, context, raycastFactory);
     }
 
     /**
@@ -87,11 +94,11 @@ public class DamageUtils {
      *
      * @see net.minecraft.world.level.ExplosionDamageCalculator#getEntityDamageAmount(Explosion, Entity, float)
      */
-    public static float explosionDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, float power, RaycastFactory raycastFactory) {
+    public static float explosionDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, float power, ExposureRaycastContext context, RaycastFactory raycastFactory) {
         double modDistance = PlayerUtils.distance(targetPos.x, targetPos.y, targetPos.z, explosionPos.x, explosionPos.y, explosionPos.z);
         if (modDistance > power) return 0f;
 
-        double exposure = getExposure(explosionPos, targetBox, raycastFactory);
+        double exposure = getExposure(explosionPos, targetBox, context, raycastFactory);
         double impact = (1 - (modDistance / power)) * exposure;
         float damage = (int) ((impact * impact + impact) / 2 * 7 * 12 + 1);
 
@@ -103,19 +110,23 @@ public class DamageUtils {
      */
 
     public static float crystalDamage(LivingEntity target, Vec3 crystal, boolean predictMovement, BlockPos obsidianPos) {
-        return overridingExplosionDamage(target, crystal, 12f, predictMovement, obsidianPos, Blocks.OBSIDIAN.defaultBlockState());
+        return overridingExplosionDamage(target, crystal, CRYSTAL_POWER, predictMovement, obsidianPos, Blocks.OBSIDIAN.defaultBlockState());
     }
 
     public static float crystalDamage(LivingEntity target, Vec3 crystal) {
-        return explosionDamage(target, crystal, 12f, false);
+        return explosionDamage(target, crystal, CRYSTAL_POWER, false);
     }
 
     public static float bedDamage(LivingEntity target, Vec3 bed) {
-        return explosionDamage(target, bed, 10f, false);
+        return explosionDamage(target, bed, BED_POWER, false);
     }
 
     public static float anchorDamage(LivingEntity target, Vec3 anchor) {
-        return overridingExplosionDamage(target, anchor, 10f, false, BlockPos.containing(anchor), Blocks.AIR.defaultBlockState());
+        return overridingExplosionDamage(target, anchor, ANCHOR_POWER, false, BlockPos.containing(anchor), Blocks.AIR.defaultBlockState());
+    }
+
+    public static float anchorDamage(LivingEntity target, Vec3 anchor, boolean predictMovement, ExposureRaycastContext context) {
+        return explosionDamage(target, anchor, ANCHOR_POWER, predictMovement, context, getOverridingHitFactory(BlockPos.containing(anchor), Blocks.AIR.defaultBlockState()));
     }
 
     private static float overridingExplosionDamage(LivingEntity target, Vec3 explosionPos, float power, boolean predictMovement, BlockPos overridePos, BlockState overrideState) {
@@ -127,6 +138,12 @@ public class DamageUtils {
     }
 
     private static float explosionDamage(LivingEntity target, Vec3 explosionPos, float power, boolean predictMovement, RaycastFactory raycastFactory) {
+        ExposureRaycastContext context = createContext(mc.level);
+        context.collisionContext = CollisionContext.of(target);
+        return explosionDamage(target, explosionPos, power, predictMovement, context, raycastFactory);
+    }
+
+    private static float explosionDamage(LivingEntity target, Vec3 explosionPos, float power, boolean predictMovement, ExposureRaycastContext context, RaycastFactory raycastFactory) {
         if (target == null) return 0f;
         if (target instanceof Player player && EntityUtils.getGameMode(player) == GameType.CREATIVE && !(player instanceof FakePlayerEntity))
             return 0f;
@@ -140,16 +157,11 @@ public class DamageUtils {
     }
 
     public static RaycastFactory getOverridingHitFactory(BlockPos overridePos, BlockState overrideState) {
-        return (context, blockPos) -> {
-            BlockState blockState;
-            if (blockPos.equals(overridePos)) blockState = overrideState;
-            else {
-                blockState = mc.level.getBlockState(blockPos);
-                if (blockState.getBlock().getExplosionResistance() < 600) return null;
-            }
+        return ExplosionEntityRaycasts.createOverridingRaycastFactory(overridePos, overrideState);
+    }
 
-            return blockState.getCollisionShape(mc.level, blockPos).clip(context.start(), context.end(), blockPos);
-        };
+    public static ExposureRaycastContext createContext(Level level) {
+        return ExplosionEntityRaycasts.createExposureRaycastContext(level);
     }
 
     // Sword damage
@@ -358,7 +370,7 @@ public class DamageUtils {
     /**
      * @see net.minecraft.world.level.ServerExplosion#getSeenPercent(Vec3, Entity)
      */
-    private static float getExposure(Vec3 source, AABB box, RaycastFactory raycastFactory) {
+    private static float getExposure(Vec3 source, AABB box, ExposureRaycastContext raycastContext, RaycastFactory raycastFactory) {
         double xDiff = box.maxX - box.minX;
         double yDiff = box.maxY - box.minY;
         double zDiff = box.maxZ - box.minZ;
@@ -388,9 +400,11 @@ public class DamageUtils {
             for (double x = startX; x <= endX; x += xStep) {
                 for (double y = startY; y <= endY; y += yStep) {
                     for (double z = startZ; z <= endZ; z += zStep) {
-                        Vec3 position = new Vec3(x, y, z);
 
-                        if (raycast(new ExposureRaycastContext(position, source), raycastFactory) == null) misses++;
+                        raycastContext.start = new Vec3(x, y, z);
+                        raycastContext.end = source;
+
+                        if (raycast(raycastContext, raycastFactory) == null) misses++;
 
                         hits++;
                     }
@@ -405,11 +419,56 @@ public class DamageUtils {
 
     /* Raycasts */
 
+    @SuppressWarnings("DataFlowIssue") // i know better than you, mutt
+    @Nullable
     private static BlockHitResult raycast(ExposureRaycastContext context, RaycastFactory raycastFactory) {
         return BlockGetter.traverseBlocks(context.start, context.end, context, raycastFactory, _ -> null);
     }
 
-    public record ExposureRaycastContext(Vec3 start, Vec3 end) {
+    public static class ExposureRaycastContext {
+        public final Level level;
+        public Vec3 start;
+        public Vec3 end;
+        public CollisionContext collisionContext;
+
+        private int chunkX = Integer.MIN_VALUE, chunkZ = Integer.MIN_VALUE;
+        private ChunkAccess chunk = null;
+
+        public ExposureRaycastContext(Level level) {
+            this.level = level;
+        }
+
+        public BlockState getBlock(BlockPos blockPos) {
+            if (this.level.isOutsideBuildHeight(blockPos.getY())) {
+                return Blocks.VOID_AIR.defaultBlockState();
+            }
+            int chunkX = SectionPos.blockToSectionCoord(blockPos.getX());
+            int chunkZ = SectionPos.blockToSectionCoord(blockPos.getZ());
+
+            // Avoid calling into the chunk manager as much as possible through managing chunks locally
+            if (this.chunkX != chunkX || this.chunkZ != chunkZ) {
+                this.chunk = this.level.getChunk(chunkX, chunkZ);
+
+                this.chunkX = chunkX;
+                this.chunkZ = chunkZ;
+            }
+
+            final ChunkAccess chunk = this.chunk;
+
+            // If the chunk is missing or out of bounds, assume that it is air
+            if (chunk != null) {
+                // We operate directly on chunk sections to avoid interacting with BlockPos and to squeeze out as much
+                // performance as possible here
+                LevelChunkSection section = chunk.getSections()[chunk.getSectionIndex(blockPos.getY())];
+
+                // If the section doesn't exist or is empty, assume that the block is air
+                if (section != null && !section.hasOnlyAir()) {
+                    return section.getBlockState(blockPos.getX() & 15, blockPos.getY() & 15, blockPos.getZ() & 15);
+                }
+            }
+
+            return Blocks.AIR.defaultBlockState();
+        }
     }
 
     @FunctionalInterface

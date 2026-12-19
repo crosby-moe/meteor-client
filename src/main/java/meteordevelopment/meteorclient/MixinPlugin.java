@@ -21,7 +21,7 @@ public class MixinPlugin implements IMixinConfigPlugin {
     private static boolean isOriginsPresent;
     private static boolean isIndigoPresent;
     public static boolean isSodiumPresent;
-    private static boolean isLithiumPresent;
+    public static boolean isLithiumPresent;
     public static boolean isIrisPresent;
     private static boolean isBaritonePresent;
     private static boolean isMetallumPresent;

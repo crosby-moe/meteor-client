@@ -42,6 +42,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.CollisionContext;
 
 import java.util.ArrayList;
 import java.util.function.Predicate;
@@ -325,6 +326,8 @@ public class AnchorAura extends Module {
         bestPlaceDamage = 0;
         bestBreakDamage = 0;
 
+        DamageUtils.ExposureRaycastContext raycastContext = DamageUtils.createContext(mc.level);
+
         // Find best positions to place new anchors or break existing anchors
         int iteratorRange = (int) Math.ceil(Math.max(placeRange.get(), breakRange.get()));
         if (place.get()) BlockIterator.iCareAboutAirBlocks();
@@ -343,17 +346,17 @@ public class AnchorAura extends Module {
                 if (!airPlace.get() && isAirPlace(blockPos)) return;
             }
 
-            float bestDamage = isPlacing ? (float) bestPlaceDamage : (float) bestBreakDamage;
+            float bestDamage = isPlacing ? bestPlaceDamage : (float) bestBreakDamage;
             Vec3 center = Vec3.atCenterOf(blockPos);
 
             // The anchor must be safe for our player
-            float selfDamage = DamageUtils.anchorDamage(mc.player, center);
+            float selfDamage = anchorDamage(mc.player, center, raycastContext);
             if (selfDamage > maxSelfDamage.get() && maxSelfDamage.get() < 36.0) return;
             if (antiSuicide.get() && PlayerUtils.getTotalHealth() - selfDamage <= 0) return;
 
             // Is the anchor damage optimal?
             for (Entity target : targets) {
-                float targetDamage = DamageUtils.anchorDamage((LivingEntity) target, center);
+                float targetDamage = anchorDamage((LivingEntity) target, center, raycastContext);
                 if (targetDamage >= minDamage.get() && targetDamage > bestDamage) {
                     if (isPlacing) {
                         bestPlaceDamage = targetDamage;
@@ -380,6 +383,11 @@ public class AnchorAura extends Module {
         });
     }
 
+    private float anchorDamage(LivingEntity target, Vec3 anchor, DamageUtils.ExposureRaycastContext context) {
+        context.collisionContext = CollisionContext.of(target);
+        return DamageUtils.anchorDamage(target, anchor, false /* plug this in whenever */, context);
+    }
+
     private void doPlace(FindItemResult anchor) {
         BlockPos placePos = bestPlacePos.immutable();
 
@@ -399,7 +407,7 @@ public class AnchorAura extends Module {
 
         // Set render info
         renderBlockPos = breakPos;
-        
+
         boolean charge = false;
         boolean interact = false;
 
@@ -475,7 +483,7 @@ public class AnchorAura extends Module {
     private FindItemResult getInteractItem() {
         FindItemResult empty = findInHotbar(stack -> stack.isEmpty());
         if (empty.found()) return empty;
-        
+
         FindItemResult notPlaceable = findInHotbar(stack -> !(stack.getItem() instanceof BlockItem));
         if (notPlaceable.found()) return notPlaceable;
 
