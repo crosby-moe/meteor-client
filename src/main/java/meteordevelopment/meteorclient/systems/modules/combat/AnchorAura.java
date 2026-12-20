@@ -299,9 +299,6 @@ public class AnchorAura extends Module {
         .build()
     );
 
-    private final BlockPos.MutableBlockPos bestPlacePos = new BlockPos.MutableBlockPos();
-    private final BlockPos.MutableBlockPos bestBreakPos = new BlockPos.MutableBlockPos();
-
     private BlockPos renderBlockPos;
     private int placeDelayLeft, chargeDelayLeft, breakDelayLeft;
 
@@ -334,9 +331,10 @@ public class AnchorAura extends Module {
             return;
         }
 
+        renderBlockPos = null;
+
         // Pause
         if (shouldPause()) {
-            renderBlockPos = null;
             return;
         }
 
@@ -347,7 +345,6 @@ public class AnchorAura extends Module {
         }
 
         if (targets.isEmpty()) {
-            renderBlockPos = null;
             return;
         }
 
@@ -383,11 +380,13 @@ public class AnchorAura extends Module {
             .filter(pos -> isInRange(pos, interactionRange))
             .map(pos -> new InteractionPosition(pos.immutable(), damageScore.applyAsDouble(pos)))
             .sorted(heuristic)
-            .toList();
+            .toList(); // todo can avoid many allocations by making the final search part of the stream
 
         DamageUtils.ExposureRaycastContext raycastContext = DamageUtils.createContext(mc.level);
         float bestPlaceDamage = 0;
-        double bestBreakDamage = 0;
+        float bestBreakDamage = 0;
+        BlockPos bestPlacePos = null;
+        BlockPos bestBreakPos = null;
 
         for (InteractionPosition candidate : positions) {
             BlockPos position = candidate.pos();
@@ -421,12 +420,12 @@ public class AnchorAura extends Module {
                 if (isPlacing) {
                     if (targetDamage > bestPlaceDamage) {
                         bestPlaceDamage = targetDamage;
-                        bestPlacePos.set(position);
+                        bestPlacePos = position;
                     }
                 } else {
                     if (targetDamage > bestBreakDamage) {
                         bestBreakDamage = targetDamage;
-                        bestBreakPos.set(position);
+                        bestBreakPos = position;
                     }
                 }
             }
@@ -442,15 +441,13 @@ public class AnchorAura extends Module {
             }
         }
 
-        renderBlockPos = null;
-
         FindItemResult anchor = findInHotbar(stack -> stack.getItem() == Items.RESPAWN_ANCHOR);
         FindItemResult glowstone = findInHotbar(stack -> stack.getItem() == Items.GLOWSTONE);
 
         if (bestPlaceDamage > bestBreakDamage + placementThreshold.get() && place.get() && anchor.found() && glowstone.found()) {
-            doPlace(anchor);
+            doPlace(bestPlacePos, anchor);
         } else if (bestBreakDamage > 0) {
-            doBreak(glowstone);
+            doBreak(bestBreakPos, glowstone);
         }
     }
 
@@ -463,9 +460,7 @@ public class AnchorAura extends Module {
         return DamageUtils.anchorDamage(target, anchor, predict.get(), context);
     }
 
-    private void doPlace(FindItemResult anchor) {
-        BlockPos placePos = bestPlacePos.immutable();
-
+    private void doPlace(BlockPos placePos, FindItemResult anchor) {
         // Set render info
         renderBlockPos = placePos;
 
@@ -477,9 +472,7 @@ public class AnchorAura extends Module {
         placeDelayLeft = 0;
     }
 
-    private void doBreak(FindItemResult glowstone) {
-        BlockPos breakPos = bestBreakPos.immutable();
-
+    private void doBreak(BlockPos breakPos, FindItemResult glowstone) {
         // Set render info
         renderBlockPos = breakPos;
 
@@ -547,7 +540,7 @@ public class AnchorAura extends Module {
     }
 
     private FindItemResult findInHotbar(Predicate<ItemStack> isGood) {
-        // Don't test for for offhand as it causes issues
+        // Don't test for offhand as it causes issues
         if (InvUtils.testInMainHand(isGood)) {
             return new FindItemResult(mc.player.getInventory().getSelectedSlot(), mc.player.getMainHandItem().getCount());
         }
@@ -556,7 +549,7 @@ public class AnchorAura extends Module {
     }
 
     private FindItemResult getInteractItem() {
-        FindItemResult empty = findInHotbar(stack -> stack.isEmpty());
+        FindItemResult empty = findInHotbar(ItemStack::isEmpty);
         if (empty.found()) return empty;
 
         FindItemResult notPlaceable = findInHotbar(stack -> !(stack.getItem() instanceof BlockItem));
@@ -576,7 +569,7 @@ public class AnchorAura extends Module {
 
         ClipContext clipContext = new ClipContext(mc.player.getEyePosition(), pos, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player);
         BlockHitResult result = mc.level.clip(clipContext);
-        if (result == null || !result.getBlockPos().equals(blockPos))
+        if (!result.getBlockPos().equals(blockPos))
             return !PlayerUtils.isWithin(pos, wallsRange);
 
         return false;
@@ -595,8 +588,8 @@ public class AnchorAura extends Module {
 
         if (pauseOnMine.get() && mc.gameMode.isDestroying()) return true;
 
-        CrystalAura CA = Modules.get().get(CrystalAura.class);
-        return pauseOnCA.get() && CA.isActive() && CA.kaTimer > 0;
+        CrystalAura ca = Modules.get().get(CrystalAura.class);
+        return pauseOnCA.get() && ca.isActive() && ca.kaTimer > 0;
     }
 
     private boolean isValidTarget(Entity entity) {
