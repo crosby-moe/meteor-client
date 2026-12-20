@@ -95,6 +95,21 @@ public class AnchorAura extends Module {
         .build()
     );
 
+    private final Setting<Double> placementThreshold = sgGeneral.add(new DoubleSetting.Builder()
+        .name("placement-threshold")
+        .description("How much stronger a placement candidate needs to be than the best break candidate in order to be used.")
+        .defaultValue(3d)
+        .min(0d)
+        .build()
+    );
+
+    private final Setting<Boolean> predict = sgGeneral.add(new BoolSetting.Builder()
+        .name("predict")
+        .description("Classic position prediction")
+        .defaultValue(false)
+        .build()
+    );
+
     private final Setting<Double> minDamage = sgGeneral.add(new DoubleSetting.Builder()
         .name("min-damage")
         .description("The minimum damage to inflict on your target.")
@@ -422,8 +437,7 @@ public class AnchorAura extends Module {
             }
 
             // "it should place if the potential placement is some threshold better than the best break position" -crobble
-            // 3 is a threshold provided as example
-            if (bestPlaceDamage - 3 > candidate.maximumDamage()) {
+            if (bestPlaceDamage > candidate.maximumDamage() + placementThreshold.get()) {
                 break;
             }
         }
@@ -433,20 +447,20 @@ public class AnchorAura extends Module {
         FindItemResult anchor = findInHotbar(stack -> stack.getItem() == Items.RESPAWN_ANCHOR);
         FindItemResult glowstone = findInHotbar(stack -> stack.getItem() == Items.GLOWSTONE);
 
-        if (bestBreakDamage > 0) {
-            doBreak(glowstone);
-        } else if (bestPlaceDamage > 0 && place.get() && anchor.found() && glowstone.found()) {
+        if (bestPlaceDamage > bestBreakDamage + placementThreshold.get() && place.get() && anchor.found() && glowstone.found()) {
             doPlace(anchor);
+        } else if (bestBreakDamage > 0) {
+            doBreak(glowstone);
         }
     }
 
     private float heuristic(LivingEntity target, Vec3 anchor) {
-        return DamageUtils.explosionDistanceHeuristic(target, anchor, DamageUtils.ANCHOR_POWER, false /* plug this in whenever */);
+        return DamageUtils.explosionDistanceHeuristic(target, anchor, DamageUtils.ANCHOR_POWER, predict.get());
     }
 
     private float anchorDamage(LivingEntity target, Vec3 anchor, DamageUtils.ExposureRaycastContext context) {
         context.collisionContext = CollisionContext.of(target);
-        return DamageUtils.anchorDamage(target, anchor, false /* plug this in whenever */, context);
+        return DamageUtils.anchorDamage(target, anchor, predict.get(), context);
     }
 
     private void doPlace(FindItemResult anchor) {
