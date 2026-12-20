@@ -95,12 +95,24 @@ public class DamageUtils {
      * @see net.minecraft.world.level.ExplosionDamageCalculator#getEntityDamageAmount(Explosion, Entity, float)
      */
     public static float explosionDamage(LivingEntity target, Vec3 targetPos, AABB targetBox, Vec3 explosionPos, float power, ExposureRaycastContext context, RaycastFactory raycastFactory) {
-        double modDistance = PlayerUtils.distance(targetPos.x, targetPos.y, targetPos.z, explosionPos.x, explosionPos.y, explosionPos.z);
-        if (modDistance > power) return 0f;
+        double distance = PlayerUtils.distance(targetPos.x, targetPos.y, targetPos.z, explosionPos.x, explosionPos.y, explosionPos.z);
+        if (distance > power) return 0f;
 
         double exposure = getExposure(explosionPos, targetBox, context, raycastFactory);
-        double impact = (1 - (modDistance / power)) * exposure;
-        float damage = (int) ((impact * impact + impact) / 2 * 7 * 12 + 1);
+        double impact = (1 - (distance / power)) * exposure;
+        float damage = (int) ((impact * impact + impact) / 2 * 7 * power + 1);
+
+        return calculateReductions(damage, target, mc.level.damageSources().explosion(null));
+    }
+
+    public static float explosionDistanceHeuristic(LivingEntity target, Vec3 explosionPos, float power, boolean predictMovement) {
+        Vec3 position = predictMovement ? target.position().add(target.getDeltaMovement()) : target.position();
+
+        double distance = PlayerUtils.distance(position.x, position.y, position.z, explosionPos.x, explosionPos.y, explosionPos.z);
+        if (distance > power) return 0f;
+
+        double impact = 1 - distance / power;
+        float damage = (int) ((impact * impact + impact) / 2 * 7 * power + 1);
 
         return calculateReductions(damage, target, mc.level.damageSources().explosion(null));
     }

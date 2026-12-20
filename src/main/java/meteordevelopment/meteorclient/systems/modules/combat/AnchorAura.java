@@ -13,6 +13,7 @@ import meteordevelopment.meteorclient.systems.friends.Friends;
 import meteordevelopment.meteorclient.systems.modules.Categories;
 import meteordevelopment.meteorclient.systems.modules.Module;
 import meteordevelopment.meteorclient.systems.modules.Modules;
+import meteordevelopment.meteorclient.utils.entity.BoundingBoxes;
 import meteordevelopment.meteorclient.utils.entity.DamageUtils;
 import meteordevelopment.meteorclient.utils.entity.EntityUtils;
 import meteordevelopment.meteorclient.utils.entity.fakeplayer.FakePlayerEntity;
@@ -21,11 +22,11 @@ import meteordevelopment.meteorclient.utils.player.InvUtils;
 import meteordevelopment.meteorclient.utils.player.PlayerUtils;
 import meteordevelopment.meteorclient.utils.player.Rotations;
 import meteordevelopment.meteorclient.utils.render.color.SettingColor;
-import meteordevelopment.meteorclient.utils.world.BlockIterator;
 import meteordevelopment.meteorclient.utils.world.BlockUtils;
 import meteordevelopment.orbit.EventHandler;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
+import net.minecraft.util.Mth;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EntityTypes;
@@ -40,14 +41,17 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.BlockStateProperties;
+import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.function.Predicate;
 import java.util.List;
 import java.util.Set;
+import java.util.function.ToDoubleFunction;
 
 public class AnchorAura extends Module {
     private final SettingGroup sgGeneral = settings.getDefaultGroup();
@@ -72,6 +76,22 @@ public class AnchorAura extends Module {
         .defaultValue(10)
         .min(0)
         .sliderMax(16)
+        .build()
+    );
+
+    private final Setting<Double> expansion = sgGeneral.add(new DoubleSetting.Builder()
+        .name("expansion")
+        .description("Distance from player where you attempt to blow it up? idk")
+        .defaultValue(2)
+        .min(1)
+        .max(9.7)
+        .build()
+    );
+
+    private final Setting<Boolean> selfDamageHeuristic = sgGeneral.add(new BoolSetting.Builder()
+        .name("self-damage-heuristic")
+        .description("Whether to subtract self damage to the target heuristic.")
+        .defaultValue(false)
         .build()
     );
 
@@ -264,10 +284,7 @@ public class AnchorAura extends Module {
         .build()
     );
 
-    private float bestPlaceDamage;
     private final BlockPos.MutableBlockPos bestPlacePos = new BlockPos.MutableBlockPos();
-
-    private double bestBreakDamage;
     private final BlockPos.MutableBlockPos bestBreakPos = new BlockPos.MutableBlockPos();
 
     private BlockPos renderBlockPos;
@@ -323,31 +340,58 @@ public class AnchorAura extends Module {
     }
 
     private void doAnchorAura() {
-        bestPlaceDamage = 0;
-        bestBreakDamage = 0;
+        int interactionRange = (int) Math.ceil(Math.max(placeRange.get(), breakRange.get()));
+        Vec3 eyePos = mc.player.getEyePosition();
+        BoundingBox interactionBox = new BoundingBox(
+            Mth.floor(eyePos.x - interactionRange), Mth.floor(eyePos.y - interactionRange), Mth.floor(eyePos.z - interactionRange),
+            Mth.ceil(eyePos.x + interactionRange), Mth.ceil(eyePos.y + interactionRange), Mth.ceil(eyePos.z + interactionRange)
+        );
+
+        ToDoubleFunction<BlockPos> damageScore = pos -> {
+            float sum = 0f;
+            for (Entity target : targets) {
+                sum += heuristic((LivingEntity) target, Vec3.atCenterOf(pos));
+            }
+            return sum;
+        };
+
+        Comparator<InteractionPosition> heuristic = Comparator.comparingDouble(selfDamageHeuristic.get()
+            ? pos -> pos.maximumDamage() - heuristic(mc.player, Vec3.atCenterOf(pos.pos()))
+            : InteractionPosition::maximumDamage);
+
+        List<InteractionPosition> positions = targets.stream()
+            .map(target -> target.getBoundingBox().inflate(expansion.get()))
+            .map(BoundingBoxes::containing)
+            .map(bounds -> BoundingBoxes.intersect(bounds, interactionBox))
+            .filter(BoundingBoxes::hasVolume)
+            .flatMap(BlockPos::betweenClosedStream)
+            .filter(pos -> isInRange(pos, interactionRange))
+            .map(pos -> new InteractionPosition(pos.immutable(), damageScore.applyAsDouble(pos)))
+            .sorted(heuristic)
+            .toList();
 
         DamageUtils.ExposureRaycastContext raycastContext = DamageUtils.createContext(mc.level);
+        float bestPlaceDamage = 0;
+        double bestBreakDamage = 0;
 
-        // Find best positions to place new anchors or break existing anchors
-        int iteratorRange = (int) Math.ceil(Math.max(placeRange.get(), breakRange.get()));
-        if (place.get()) BlockIterator.iCareAboutAirBlocks();
-        BlockIterator.register(iteratorRange, iteratorRange, (blockPos, blockState) -> {
+        for (InteractionPosition candidate : positions) {
+            BlockPos position = candidate.pos();
+            BlockState blockState = mc.level.getBlockState(position); // todo slow, optimize
             boolean isPlacing = blockState.getBlock() != Blocks.RESPAWN_ANCHOR;
 
             // Check raycast and range
             double baseRange = isPlacing ? placeRange.get() : breakRange.get();
             double wallsRange = isPlacing ? placeWallsRange.get() : breakWallsRange.get();
-            if (isOutOfRange(blockPos, baseRange, wallsRange)) return;
+            if (isOutOfRange(position, baseRange, wallsRange)) return; // todo can optimize
 
             // Check placement requirements
             if (isPlacing) {
-                if (!BlockUtils.canPlace(blockPos)) return;
+                if (!BlockUtils.canPlace(position)) return; // todo can optimize
 
-                if (!airPlace.get() && isAirPlace(blockPos)) return;
+                if (!airPlace.get() && isAirPlace(position)) return; // todo can optimize
             }
 
-            float bestDamage = isPlacing ? bestPlaceDamage : (float) bestBreakDamage;
-            Vec3 center = Vec3.atCenterOf(blockPos);
+            Vec3 center = Vec3.atCenterOf(position);
 
             // The anchor must be safe for our player
             float selfDamage = anchorDamage(mc.player, center, raycastContext);
@@ -357,30 +401,47 @@ public class AnchorAura extends Module {
             // Is the anchor damage optimal?
             for (Entity target : targets) {
                 float targetDamage = anchorDamage((LivingEntity) target, center, raycastContext);
-                if (targetDamage >= minDamage.get() && targetDamage > bestDamage) {
-                    if (isPlacing) {
+                if (targetDamage < minDamage.get()) continue;
+
+                if (isPlacing) {
+                    if (targetDamage > bestPlaceDamage) {
                         bestPlaceDamage = targetDamage;
-                        bestPlacePos.set(blockPos);
-                    } else {
+                        bestPlacePos.set(position);
+                    }
+                } else {
+                    if (targetDamage > bestBreakDamage) {
                         bestBreakDamage = targetDamage;
-                        bestBreakPos.set(blockPos);
+                        bestBreakPos.set(position);
                     }
                 }
             }
-        });
 
-        BlockIterator.after(() -> {
-            renderBlockPos = null;
-
-            FindItemResult anchor = findInHotbar(stack -> stack.getItem() == Items.RESPAWN_ANCHOR);
-            FindItemResult glowstone = findInHotbar(stack -> stack.getItem() == Items.GLOWSTONE);
-
-            if (bestBreakDamage > 0) {
-                doBreak(glowstone);
-            } else if (bestPlaceDamage > 0 && place.get() && anchor.found() && glowstone.found()) {
-                doPlace(anchor);
+            // Can we stop searching?
+            if (bestBreakDamage > candidate.maximumDamage()) {
+                break;
             }
-        });
+
+            // "it should place if the potential placement is some threshold better than the best break position" -crobble
+            // 3 is a threshold provided as example
+            if (bestPlaceDamage - 3 > candidate.maximumDamage()) {
+                break;
+            }
+        }
+
+        renderBlockPos = null;
+
+        FindItemResult anchor = findInHotbar(stack -> stack.getItem() == Items.RESPAWN_ANCHOR);
+        FindItemResult glowstone = findInHotbar(stack -> stack.getItem() == Items.GLOWSTONE);
+
+        if (bestBreakDamage > 0) {
+            doBreak(glowstone);
+        } else if (bestPlaceDamage > 0 && place.get() && anchor.found() && glowstone.found()) {
+            doPlace(anchor);
+        }
+    }
+
+    private float heuristic(LivingEntity target, Vec3 anchor) {
+        return DamageUtils.explosionDistanceHeuristic(target, anchor, DamageUtils.ANCHOR_POWER, false /* plug this in whenever */);
     }
 
     private float anchorDamage(LivingEntity target, Vec3 anchor, DamageUtils.ExposureRaycastContext context) {
@@ -490,6 +551,11 @@ public class AnchorAura extends Module {
         return findInHotbar(stack -> !stack.getItem().equals(Items.GLOWSTONE));
     }
 
+    private boolean isInRange(BlockPos blockPos, double interactionRange) {
+        Vec3 pos = Vec3.atCenterOf(blockPos); // todo anticheat varies strictness of check
+        return PlayerUtils.isWithin(pos, interactionRange);
+    }
+
     private boolean isOutOfRange(BlockPos blockPos, double baseRange, double wallsRange) {
         Vec3 pos = Vec3.atCenterOf(blockPos);
         if (!PlayerUtils.isWithin(pos, baseRange)) return true;
@@ -546,4 +612,6 @@ public class AnchorAura extends Module {
         if (!targets.isEmpty()) return EntityUtils.getName(targets.getFirst());
         return null;
     }
+
+    private record InteractionPosition(BlockPos pos, double maximumDamage) {}
 }
