@@ -352,12 +352,8 @@ public class AnchorAura extends Module {
     }
 
     private void doAnchorAura() {
-        int interactionRange = (int) Math.ceil(Math.max(placeRange.get(), breakRange.get()));
-        Vec3 eyePos = mc.player.getEyePosition();
-        BoundingBox interactionBox = new BoundingBox(
-            Mth.floor(eyePos.x - interactionRange), Mth.floor(eyePos.y - interactionRange), Mth.floor(eyePos.z - interactionRange),
-            Mth.ceil(eyePos.x + interactionRange), Mth.ceil(eyePos.y + interactionRange), Mth.ceil(eyePos.z + interactionRange)
-        );
+        int interactionRange = Mth.ceil(Math.max(placeRange.get(), breakRange.get()));
+        BoundingBox interactionBox = BoundingBoxes.around(mc.player.getEyePosition(), interactionRange);
 
         ToDoubleFunction<BlockPos> damageScore = pos -> {
             float sum = 0f;
@@ -372,15 +368,14 @@ public class AnchorAura extends Module {
             : InteractionPosition::maximumDamage);
 
         List<InteractionPosition> positions = targets.stream()
-            .map(target -> target.getBoundingBox().inflate(expansion.get()))
-            .map(BoundingBoxes::containing)
+            .map(target -> BoundingBoxes.around(target.position(), expansion.get()))
             .map(bounds -> BoundingBoxes.intersect(bounds, interactionBox))
             .filter(BoundingBoxes::hasVolume)
             .flatMap(BlockPos::betweenClosedStream)
             .filter(pos -> isInRange(pos, interactionRange))
             .map(pos -> new InteractionPosition(pos.immutable(), damageScore.applyAsDouble(pos)))
             .sorted(heuristic)
-            .toList(); // todo can avoid many allocations by making the final search part of the stream
+            .toList();
 
         DamageUtils.ExposureRaycastContext raycastContext = DamageUtils.createContext(mc.level);
         float bestPlaceDamage = 0;

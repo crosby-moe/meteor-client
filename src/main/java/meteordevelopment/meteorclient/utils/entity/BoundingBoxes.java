@@ -8,9 +8,17 @@ package meteordevelopment.meteorclient.utils.entity;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
 import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
 
 public final class BoundingBoxes {
     private BoundingBoxes() {}
+
+    public static BoundingBox around(Vec3 center, double expansion) {
+        return new BoundingBox(
+            Mth.floor(center.x - expansion), Mth.floor(center.y - expansion), Mth.floor(center.z - expansion),
+            Mth.ceil(center.x + expansion), Mth.ceil(center.y + expansion), Mth.ceil(center.z + expansion)
+        );
+    }
 
     public static BoundingBox containing(AABB aabb) {
         return new BoundingBox(
@@ -30,6 +38,6 @@ public final class BoundingBoxes {
     }
 
     public static boolean hasVolume(BoundingBox box) {
-        return box.minX() > box.maxX() && box.minY() > box.maxY() && box.minZ() > box.maxZ();
+        return box.minX() < box.maxX() && box.minY() < box.maxY() && box.minZ() < box.maxZ();
     }
 }
