@@ -369,12 +369,12 @@ public class AnchorAura extends Module {
 
         List<InteractionPosition> positions = targets.stream()
             .map(target -> BoundingBoxes.around(target.position(), expansion.get()))
+            .filter(bounds -> bounds.intersects(interactionBox))
             .map(bounds -> BoundingBoxes.intersect(bounds, interactionBox))
-            .filter(BoundingBoxes::hasVolume)
             .flatMap(BlockPos::betweenClosedStream)
             .filter(pos -> isInRange(pos, interactionRange))
             .map(pos -> new InteractionPosition(pos.immutable(), damageScore.applyAsDouble(pos)))
-            .sorted(heuristic)
+            .sorted(heuristic.reversed())
             .toList();
 
         DamageUtils.ExposureRaycastContext raycastContext = DamageUtils.createContext(mc.level);
@@ -391,21 +391,21 @@ public class AnchorAura extends Module {
             // Check raycast and range
             double baseRange = isPlacing ? placeRange.get() : breakRange.get();
             double wallsRange = isPlacing ? placeWallsRange.get() : breakWallsRange.get();
-            if (isOutOfRange(position, baseRange, wallsRange)) return; // todo can optimize
+            if (isOutOfRange(position, baseRange, wallsRange)) continue; // todo can optimize
 
             // Check placement requirements
             if (isPlacing) {
-                if (!BlockUtils.canPlace(position)) return; // todo can optimize
+                if (!BlockUtils.canPlace(position)) continue; // todo can optimize
 
-                if (!airPlace.get() && isAirPlace(position)) return; // todo can optimize
+                if (!airPlace.get() && isAirPlace(position)) continue; // todo can optimize
             }
 
             Vec3 center = Vec3.atCenterOf(position);
 
             // The anchor must be safe for our player
             float selfDamage = anchorDamage(mc.player, center, raycastContext);
-            if (selfDamage > maxSelfDamage.get() && maxSelfDamage.get() < 36.0) return;
-            if (antiSuicide.get() && PlayerUtils.getTotalHealth() - selfDamage <= 0) return;
+            if (selfDamage > maxSelfDamage.get() && maxSelfDamage.get() < 36.0) continue;
+            if (antiSuicide.get() && PlayerUtils.getTotalHealth() - selfDamage <= 0) continue;
 
             // Is the anchor damage optimal?
             for (Entity target : targets) {
@@ -424,6 +424,8 @@ public class AnchorAura extends Module {
                     }
                 }
             }
+
+            // todo probably inefficient if the short-circuits differ from the sorting heuristics
 
             // Can we stop searching?
             if (bestBreakDamage > candidate.maximumDamage()) {
